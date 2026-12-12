@@ -181,7 +181,7 @@ async function send() {
                   <div class="cite-head">
                     <span>来源 [{{ cite.index }}]</span>
                     <span class="muted">
-                      {{ cite.filename }} · 片段 {{ cite.seq + 1 }} · 相似度 {{ cite.score.toFixed(3) }}
+                      {{ cite.filename }} · 片段 {{ cite.seq + 1 }} · 相关度 {{ cite.score.toFixed(3) }}
                     </span>
                   </div>
                   <div class="cite-snippet">{{ cite.snippet }}</div>

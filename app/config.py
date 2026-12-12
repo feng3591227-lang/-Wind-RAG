@@ -28,9 +28,12 @@ EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "text-embedding-v3")
 CHAT_MODEL = os.getenv("CHAT_MODEL", "qwen-plus")
 
 TOP_K = _int("TOP_K", 5)
+VECTOR_TOP_K = _int("VECTOR_TOP_K", 20)
+KEYWORD_TOP_K = _int("KEYWORD_TOP_K", 20)
+RRF_K = _int("RRF_K", 60)
 CHUNK_SIZE = _int("CHUNK_SIZE", 500)
 CHUNK_OVERLAP = _int("CHUNK_OVERLAP", 80)
-RETRIEVER = os.getenv("RETRIEVER", "vector")
+RETRIEVER = os.getenv("RETRIEVER", "hybrid")
 CORS_ORIGINS = os.getenv("CORS_ORIGINS", "*")
 SESSION_TTL_HOURS = _int("SESSION_TTL_HOURS", 24)
 

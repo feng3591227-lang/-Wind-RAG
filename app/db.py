@@ -1,7 +1,7 @@
 import pymysql
 from datetime import datetime, timezone
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
@@ -71,3 +71,31 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+def ensure_fulltext_index() -> None:
+    """为 chunk.content 建 ngram 全文索引，用于关键词/混合检索；仅 MySQL 生效。"""
+    if not ensure_db_url.drivername.startswith("mysql"):
+        return
+    try:
+        with engine.connect() as conn:
+            exists = conn.execute(
+                text(
+                    "SELECT COUNT(*) FROM information_schema.STATISTICS "
+                    "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'chunk' "
+                    "AND INDEX_NAME = 'ft_chunk_content'"
+                )
+            ).scalar()
+            if not exists:
+                conn.execute(
+                    text(
+                        "CREATE FULLTEXT INDEX ft_chunk_content ON chunk(content) "
+                        "WITH PARSER ngram"
+                    )
+                )
+                conn.commit()
+                print("[fulltext index] created ft_chunk_content on chunk(content)")
+            else:
+                print("[fulltext index] ft_chunk_content already exists")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[fulltext index] skipped: {exc}")

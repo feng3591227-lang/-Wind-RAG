@@ -1,7 +1,8 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 import numpy as np
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from .. import config, llm
@@ -24,12 +25,46 @@ class Retriever(Protocol):
     ) -> list[RetrievedChunk]: ...
 
 
+def _filenames(db: Session, kb_id: int) -> dict[int, str]:
+    rows = (
+        db.query(Document.id, Document.filename)
+        .filter(Document.kb_id == kb_id)
+        .all()
+    )
+    return {row.id: row.filename for row in rows}
+
+
 class VectorRetriever:
     """纯向量检索：chunk 向量存 MySQL(JSON)，查询时在内存做余弦相似度。"""
 
     def retrieve(
         self, db: Session, kb_id: int, query: str, top_k: int = 5
     ) -> list[RetrievedChunk]:
+        rows = self._fetch_rows(db, kb_id)
+        if not rows:
+            return []
+        query_vec = np.asarray(llm.embed([query])[0], dtype=np.float32)
+        matrix = np.asarray([row["embedding"] for row in rows], dtype=np.float32)
+        scores = self._cosine(matrix, query_vec)
+        top_indices = np.argsort(-scores)[:top_k]
+        filenames = _filenames(db, kb_id)
+        results: list[RetrievedChunk] = []
+        for idx in top_indices:
+            row = rows[int(idx)]
+            results.append(
+                RetrievedChunk(
+                    chunk_id=row["id"],
+                    doc_id=row["doc_id"],
+                    filename=filenames.get(row["doc_id"], "未知文档"),
+                    seq=row["seq"],
+                    content=row["content"],
+                    score=float(scores[int(idx)]),
+                )
+            )
+        return results
+
+    @staticmethod
+    def _fetch_rows(db: Session, kb_id: int) -> list[dict]:
         rows = (
             db.query(
                 Chunk.id,
@@ -41,42 +76,123 @@ class VectorRetriever:
             .filter(Chunk.kb_id == kb_id)
             .all()
         )
-        if not rows:
-            return []
+        return [
+            {
+                "id": row.id,
+                "doc_id": row.doc_id,
+                "seq": row.seq,
+                "content": row.content,
+                "embedding": row.embedding,
+            }
+            for row in rows
+        ]
 
-        query_vec = np.asarray(llm.embed([query])[0], dtype=np.float32)
-        matrix = np.asarray([row.embedding for row in rows], dtype=np.float32)
-
+    @staticmethod
+    def _cosine(matrix: np.ndarray, query_vec: np.ndarray) -> np.ndarray:
         query_norm = float(np.linalg.norm(query_vec)) or 1.0
         row_norms = np.linalg.norm(matrix, axis=1)
         row_norms[row_norms == 0] = 1.0
-        scores = (matrix @ query_vec) / (row_norms * query_norm)
+        return (matrix @ query_vec) / (row_norms * query_norm)
 
-        top_indices = np.argsort(-scores)[:top_k]
-        filenames = dict(
-            db.query(Document.id, Document.filename)
-            .filter(Document.kb_id == kb_id)
-            .all()
-        )
-        results: list[RetrievedChunk] = []
-        for idx in top_indices:
-            row = rows[int(idx)]
-            results.append(
-                RetrievedChunk(
-                    chunk_id=row.id,
-                    doc_id=row.doc_id,
-                    filename=filenames.get(row.doc_id, "未知文档"),
-                    seq=row.seq,
-                    content=row.content,
-                    score=float(scores[int(idx)]),
-                )
+
+class KeywordRetriever:
+    """基于 MySQL 全文索引的关键词检索（中文 ngram），非 MySQL 环境自动降级为空结果。"""
+
+    def retrieve(
+        self, db: Session, kb_id: int, query: str, top_k: int = 5
+    ) -> list[RetrievedChunk]:
+        if db.get_bind().dialect.name != "mysql":
+            return []
+        rows = self._search(db, kb_id, query, top_k)
+        if not rows:
+            return []
+        filenames = _filenames(db, kb_id)
+        return [
+            RetrievedChunk(
+                chunk_id=row["id"],
+                doc_id=row["doc_id"],
+                filename=filenames.get(row["doc_id"], "未知文档"),
+                seq=row["seq"],
+                content=row["content"],
+                score=float(row["score"]),
             )
-        return results
+            for row in rows
+        ]
+
+    @staticmethod
+    def _search(db: Session, kb_id: int, query: str, top_k: int) -> list[dict]:
+        sql = text(
+            """
+            SELECT c.id, c.doc_id, c.seq, c.content,
+                   MATCH(c.content) AGAINST (:q IN NATURAL LANGUAGE MODE) AS score
+            FROM chunk c
+            WHERE c.kb_id = :kb
+              AND MATCH(c.content) AGAINST (:q IN NATURAL LANGUAGE MODE)
+            ORDER BY score DESC
+            LIMIT :k
+            """
+        )
+        try:
+            rows = db.execute(sql, {"kb": kb_id, "q": query, "k": top_k}).mappings().all()
+        except Exception:
+            # 全文索引未创建或解析器不可用，不阻塞服务
+            return []
+        return [
+            {
+                "id": row["id"],
+                "doc_id": row["doc_id"],
+                "seq": row["seq"],
+                "content": row["content"],
+                "score": row["score"],
+            }
+            for row in rows
+        ]
+
+
+class HybridRetriever:
+    """向量 + 关键词混合检索，经 RRF（Reciprocal Rank Fusion）融合。"""
+
+    def __init__(self) -> None:
+        self.vector = VectorRetriever()
+        self.keyword = KeywordRetriever()
+
+    def retrieve(
+        self, db: Session, kb_id: int, query: str, top_k: int = 5
+    ) -> list[RetrievedChunk]:
+        vector_hits = self.vector.retrieve(db, kb_id, query, config.VECTOR_TOP_K)
+        keyword_hits = self.keyword.retrieve(db, kb_id, query, config.KEYWORD_TOP_K)
+        fused = self._rrf(vector_hits, keyword_hits)[:top_k]
+        return fused
+
+    @staticmethod
+    def _rrf(
+        vector_hits: list[RetrievedChunk],
+        keyword_hits: list[RetrievedChunk],
+    ) -> list[RetrievedChunk]:
+        scores: dict[int, float] = {}
+        store: dict[int, RetrievedChunk] = {}
+
+        def accumulate(hits: list[RetrievedChunk]) -> None:
+            for rank, hit in enumerate(hits, start=1):
+                scores[hit.chunk_id] = (
+                    scores.get(hit.chunk_id, 0.0) + 1.0 / (config.RRF_K + rank)
+                )
+                store.setdefault(hit.chunk_id, hit)
+
+        accumulate(vector_hits)
+        accumulate(keyword_hits)
+
+        ordered = sorted(scores.items(), key=lambda item: -item[1])
+        return [
+            replace(store[cid], score=round(s, 6)) for cid, s in ordered
+        ]
 
 
 def get_retriever() -> Retriever:
-    """检索器工厂：后续可在此接入关键词 / 混合检索，不影响上层调用。"""
-    if config.RETRIEVER in {"keyword", "hybrid"}:
-        # 预留：关键词或混合检索实现后可在此返回对应 Retriever
-        return VectorRetriever()
+    """检索器工厂：支持 vector / keyword / hybrid，切换不影响上层调用。"""
+    mode = config.RETRIEVER.lower()
+    if mode == "keyword":
+        return KeywordRetriever()
+    if mode == "hybrid":
+        return HybridRetriever()
     return VectorRetriever()
