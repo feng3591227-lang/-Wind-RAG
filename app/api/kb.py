@@ -5,7 +5,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, UploadFi
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from .. import config
+from .. import cache, config
 from ..db import get_db
 from ..models import Chunk, ChatSession, Document, KnowledgeBase, Message
 from ..rag.ingest import process_document
@@ -72,6 +72,7 @@ def delete_kb(kb_id: int, db: Session = Depends(get_db)):
         path = config.UPLOAD_DIR / f"{doc_id}{Path(filename).suffix.lower()}"
         if path.exists():
             path.unlink()
+    cache.bump_kb_version(kb_id)
     return {"ok": True}
 
 
@@ -126,6 +127,26 @@ async def upload_document(
             db.refresh(existing)
         return existing
 
+    # 同名文档内容已变化：视为「更新」，复用文档记录并触发增量入库
+    same_name = (
+        db.query(Document)
+        .filter(
+            Document.kb_id == kb_id,
+            Document.filename == filename,
+            Document.file_hash != file_hash,
+        )
+        .first()
+    )
+    if same_name is not None:
+        same_name.file_hash = file_hash
+        same_name.status = "PENDING"
+        same_name.error = None
+        db.commit()
+        (config.UPLOAD_DIR / f"{same_name.id}{ext}").write_bytes(content)
+        background_tasks.add_task(process_document, same_name.id)
+        db.refresh(same_name)
+        return same_name
+
     doc = Document(
         kb_id=kb_id,
         filename=filename,
@@ -155,4 +176,5 @@ def delete_document(doc_id: int, db: Session = Depends(get_db)):
     path = config.UPLOAD_DIR / f"{doc_id}{ext}"
     if path.exists():
         path.unlink()
+    cache.bump_kb_version(doc.kb_id)
     return {"ok": True}

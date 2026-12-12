@@ -74,7 +74,6 @@ def get_db():
 
 
 def ensure_fulltext_index() -> None:
-    """为 chunk.content 建 ngram 全文索引，用于关键词/混合检索；仅 MySQL 生效。"""
     if not ensure_db_url.drivername.startswith("mysql"):
         return
     try:
@@ -99,3 +98,44 @@ def ensure_fulltext_index() -> None:
                 print("[fulltext index] ft_chunk_content already exists")
     except Exception as exc:  # noqa: BLE001
         print(f"[fulltext index] skipped: {exc}")
+
+
+def ensure_schema() -> None:
+    """MySQL 兼容性迁移：补充尚未存在的列与索引。首次部署的数据库可直接使用。"""
+    if not ensure_db_url.drivername.startswith("mysql"):
+        return
+    try:
+        with engine.connect() as conn:
+
+            def column_exists(table: str, column: str) -> bool:
+                return conn.execute(
+                    text(
+                        "SELECT COUNT(*) FROM information_schema.COLUMNS "
+                        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :t AND COLUMN_NAME = :c"
+                    ),
+                    {"t": table, "c": column},
+                ).scalar() == 1
+
+            if not column_exists("chunk", "content_hash"):
+                conn.execute(
+                    text(
+                        "ALTER TABLE chunk "
+                        "ADD COLUMN content_hash CHAR(64) NULL AFTER content, "
+                        "ADD INDEX idx_chunk_content_hash (content_hash)"
+                    )
+                )
+                conn.commit()
+                print("[schema] chunk.content_hash added")
+
+            if not column_exists("chat_session", "user_id"):
+                conn.execute(
+                    text(
+                        "ALTER TABLE chat_session "
+                        "ADD COLUMN user_id BIGINT NULL AFTER kb_id, "
+                        "ADD INDEX idx_chat_session_user_id (user_id)"
+                    )
+                )
+                conn.commit()
+                print("[schema] chat_session.user_id added")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[schema] skipped: {exc}")

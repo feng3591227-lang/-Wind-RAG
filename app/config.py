@@ -37,6 +37,19 @@ RETRIEVER = os.getenv("RETRIEVER", "hybrid")
 CORS_ORIGINS = os.getenv("CORS_ORIGINS", "*")
 SESSION_TTL_HOURS = _int("SESSION_TTL_HOURS", 24)
 
+# ---------- Rerank（百炼 text-rerank，融合后精排） ----------
+RERANK_ENABLED = os.getenv("RERANK_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
+RERANK_MODEL = os.getenv("RERANK_MODEL", "gte-rerank-v2")
+RERANK_CANDIDATES = _int("RERANK_CANDIDATES", 10)
+DASHSCOPE_RERANK_URL = os.getenv(
+    "DASHSCOPE_RERANK_URL",
+    "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank",
+)
+
+# ---------- Redis 缓存（embedding / 检索结果） ----------
+REDIS_URL = os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0")
+CACHE_TTL = _int("CACHE_TTL", 300)
+
 UPLOAD_DIR = BASE_DIR / "data" / "uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 

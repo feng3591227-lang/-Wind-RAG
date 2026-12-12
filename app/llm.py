@@ -19,7 +19,32 @@ def _headers() -> dict[str, str]:
 
 
 def embed(texts: list[str]) -> list[list[float]]:
-    """调用百炼 embedding，按批次返回向量（顺序与输入一致）。"""
+    """调用百炼 embedding，按批次返回向量（顺序与输入一致）；命中 Redis 缓存则跳过网络请求。"""
+    if not texts:
+        return []
+    from . import cache
+
+    results: list[list[float] | None] = [None] * len(texts)
+    missing: list[int] = []
+    for i, text in enumerate(texts):
+        cached = cache.get_embedding(text)
+        if cached is not None:
+            results[i] = cached
+        else:
+            missing.append(i)
+
+    if missing:
+        vectors = _embed_remote([texts[i] for i in missing])
+        if len(vectors) != len(missing):
+            raise RuntimeError("Embedding 返回结果数量与请求不一致")
+        for i, vector in zip(missing, vectors):
+            results[i] = vector
+            cache.set_embedding(texts[i], vector)
+
+    return [vector for vector in results if vector is not None]  # type: ignore[misc]
+
+
+def _embed_remote(texts: list[str]) -> list[list[float]]:
     if not texts:
         return []
     vectors: list[list[float]] = []
@@ -80,3 +105,25 @@ def chat_stream(messages: list[dict]) -> Iterator[str]:
                 content = delta.get("content")
                 if content:
                     yield content
+
+
+def rerank(query: str, documents: list[str], top_n: int | None = None) -> list[tuple[int, float]]:
+    """百炼 text-rerank 重排，返回 (原文索引, 相关度分)，失败返回空列表并由调用方降级。"""
+    if not documents:
+        return []
+    payload = {
+        "model": config.RERANK_MODEL,
+        "input": {"query": query, "documents": documents},
+        "parameters": {"return_documents": False, "top_n": top_n or len(documents)},
+    }
+    try:
+        with httpx.Client(headers=_headers(), timeout=_TIMEOUT) as client:
+            resp = client.post(config.DASHSCOPE_RERANK_URL, json=payload)
+            if resp.status_code >= 400:
+                raise RuntimeError(f"Rerank 调用失败 {resp.status_code}: {resp.text[:300]}")
+            data = resp.json()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[rerank] disabled: {exc}")
+        return []
+    results = (data.get("output") or {}).get("results") or []
+    return [(int(item.get("index", 0)), float(item.get("relevance_score", 0.0))) for item in results]

@@ -3,37 +3,44 @@
 一个最小可用的 RAG（检索增强生成）知识问答库。
 
 - 后端：Python 3.12 + FastAPI + SQLAlchemy 2.0 + MySQL 8.0
-- 检索：**混合检索**（向量 + MySQL 关键词全文索引，经 RRF 融合）；可切换 `vector` / `keyword` / `hybrid`
-- 模型：阿里云百炼（OpenAI 兼容端点），`text-embedding-v3` 做向量、`qwen-plus` 做生成
+- 检索：**混合检索**（向量 + MySQL 关键词全文索引，经 RRF 融合，百炼 Rerank 精排）；可切换 `vector` / `keyword` / `hybrid`
+- 模型：阿里云百炼（OpenAI 兼容端点），`text-embedding-v3` 做向量、`qwen-plus` 做生成；支持 `gte-rerank-v2` 作为融合后精排
 - 文档：PDF / Word(.docx) / TXT / Excel(.xlsx, .xls) / Markdown
-- 认证：服务端会话令牌（非 JWT）+ `scrypt` 密码哈希，登录后方可使用系统
+- 认证：服务端会话令牌（非 JWT）+ `scrypt` 密码哈希，**聊天历史按用户隔离**，登录后方可使用系统
 - 前端：Vue3 + Vite + TDesign + Pinia（UI 参考 Nora 风格），SSE 流式回答 + 引用溯源
+- 缓存：Redis 缓存查询 embedding 与检索结果（Redis 不可用时自动降级，不影响服务）
+- 增量：文档更新时按 chunk 内容 SHA256 复用已有 embedding，仅对变更块重新向量化
 
 ## 目录结构
 
 ```
 app/
-  main.py            FastAPI 入口（自动建库建表、托管前端 dist、SPA 回退）
+  main.py            FastAPI 入口（自动建库建表、迁移、全文索引、托管前端 dist、SPA 回退）
   config.py          .env 配置
-  db.py              SQLAlchemy engine / session / 自动建库
+  db.py              SQLAlchemy engine / session / 自动建库 / 兼容迁移
+  cache.py           Redis 缓存（embedding / 检索结果，可降级）
   models.py          kb / document / chunk / chat_session / message
   schemas.py         Pydantic 模型
-  llm.py             百炼 embedding + 流式 chat
+  llm.py             百炼 embedding（带缓存）+ 流式 chat + rerank
   identity/          认证：security(scrypt/token) / models / schemas / service / deps / router
   rag/
     parser.py        PDF/Word/TXT/Excel/Markdown 解析
     splitter.py      递归分块（带 overlap）
-    ingest.py        异步入库：解析 -> 分块 -> embedding -> 写库
-    retrieve.py      向量检索 + 检索器工厂（预留扩展点）
+    ingest.py        异步入库：增量复用旧 embedding
+    retrieve.py      向量 / 关键词 / 混合检索 + RRF + Rerank + 缓存
   api/
     kb.py            知识库 / 文档接口
-    chat.py          SSE 流式问答 + 会话
+    chat.py          SSE 流式问答 + 会话（按用户隔离）
 frontend/
   src/
     api.ts           API 封装（令牌注入、401 跳转、SSE 解析）
     router.ts        路由与登录守卫
     stores/auth.ts   Pinia 认证状态
     views/           登录 / 知识库 / 文档 / 问答页
+tests/               pytest 测试（认证 / 上传 / 检索 / 问答 / 增量）
+deploy/nginx.conf    Nginx 反代与 SPA 托管配置
+Dockerfile           多阶段构建（前端 + 后端 + Nginx）
+docker-compose.yml   一键部署（MySQL + Redis + API + Nginx）
 scripts/
   smoke.py           后端接口冒烟测试（sqlite，含认证流程）
   e2e_auth.ps1       真实 MySQL 端到端认证测试
@@ -87,6 +94,18 @@ npm run dev            # 打开 http://localhost:5173
 
 前端改动后执行 `npm run build` 重新生成 `dist`，后端会直接托管。
 
+### 4. Docker 一键部署（生产）
+
+```powershell
+# 先准备 .env（至少包含 DASHSCOPE_API_KEY），并可选设置 MYSQL_ROOT_PASSWORD
+docker compose up -d --build
+```
+
+- 访问入口：http://localhost:8080（Nginx 托管前端并反代 /api）
+- 服务组成：`mysql` + `redis` + `api`（uvicorn）+ `web`（nginx）
+- 数据持久化：MySQL 数据、Redis AOF、上传文件均使用命名卷
+- SSE 已配置 `proxy_buffering off`，流式回答不被缓冲
+
 ## 使用流程
 
 1. 访问 http://127.0.0.1:8000，未登录会展示全屏登录页（无侧边栏）
@@ -136,13 +155,16 @@ SSE 事件格式（每行 `data: {json}`）：
 
 ## 实现要点
 
-- **入库幂等**：同一知识库内按文件内容 SHA256 去重；失败文档重新上传会自动重试。
+- **入库幂等**：同一知识库内按文件内容 SHA256 去重；同名文件内容变化时视为更新，触发增量入库；失败文档重新上传会自动重试。
+- **增量入库**：文档更新时按 chunk 文本 SHA256 与旧版本比对，未变块直接复用旧 embedding，仅为变更块调用向量化接口。
 - **后台处理**：上传秒级返回，解析/分块/向量化在 BackgroundTask 中进行，前端轮询状态。
 - **分块**：按段落/句号递归切分，默认 `CHUNK_SIZE=500`、`CHUNK_OVERLAP=80`（`.env` 可调）。
 - **向量检索**：embedding 以 JSON 存 `chunk` 表，查询时加载该知识库全部向量做 numpy 余弦相似度取 top-k（默认 5）。小库毫秒级。
 - **关键词检索**：MySQL `ngram` 全文索引（`chunk.content`），适合精确词、人名、型号、数字等向量容易漏掉的内容。
-- **混合检索（默认）**：向量与关键词分别召回候选，经 RRF（Reciprocal Rank Fusion）融合后再取 top-k。`.env` 中 `RETRIEVER=vector|keyword|hybrid` 可切换；`VECTOR_TOP_K`、`KEYWORD_TOP_K`、`RRF_K` 可调。
-- **检索切换**：`app/rag/retrieve.py` 的 `get_retriever()` 工厂控制模式，切换不影响上层问答逻辑。
+- **混合检索（默认）**：向量与关键词分别召回候选，经 RRF 融合后用百炼 Rerank 精排。`.env` 中 `RETRIEVER=vector|keyword|hybrid` 可切换；`VECTOR_TOP_K`、`KEYWORD_TOP_K`、`RRF_K`、`RERANK_*` 可调。
+- **精排降级**：Rerank 调用失败（无网络/额度）时自动回退到 RRF 融合顺序，不影响可用性。
+- **缓存**：查询 embedding 与知识库检索结果缓存在 Redis（TTL 默认 300s）；文档增删/更新按「知识库版本号」使旧缓存失效；Redis 不可用时静默降级。
+- **用户隔离**：认证采用服务端会话令牌，聊天会话与消息按用户隔离，跨用户访问返回 404。
 - **拒答**：检索无结果时不调用大模型，返回确定性拒答文案。
 
 ## 混合检索能提升多少？
@@ -155,6 +177,13 @@ SSE 事件格式（每行 `data: {json}`）：
 - **建议**：用你自己的文档集，分别设置 `RETRIEVER=vector` 与 `hybrid` 对比相同问题的引用命中情况，再决定长期用哪种。
 
 ## 测试
+
+pytest 测试套件（sqlite + 伪 embedding，覆盖认证、上传、检索、混合/精排降级、问答、会话隔离与增量入库）：
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m pytest -q
+```
 
 后端冒烟测试（不依赖 MySQL / 百炼 Key，用 sqlite 验证接口、认证流程与解析器）：
 

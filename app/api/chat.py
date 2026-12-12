@@ -7,6 +7,8 @@ from sqlalchemy.orm import Session
 
 from .. import config, llm
 from ..db import SessionLocal, get_db
+from ..identity.deps import require_user
+from ..identity.models import User
 from ..models import ChatSession, KnowledgeBase, Message
 from ..rag.retrieve import RetrievedChunk, get_retriever
 from ..schemas import ChatRequest, Citation, MessageOut, SessionOut
@@ -47,7 +49,11 @@ def _build_messages(
 
 
 @router.post("")
-def chat(payload: ChatRequest, db: Session = Depends(get_db)):
+def chat(
+    payload: ChatRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user),
+):
     kb = db.get(KnowledgeBase, payload.kb_id)
     if kb is None:
         raise HTTPException(status_code=404, detail="知识库不存在")
@@ -58,10 +64,10 @@ def chat(payload: ChatRequest, db: Session = Depends(get_db)):
 
     if payload.session_id is not None:
         session = db.get(ChatSession, payload.session_id)
-        if session is None:
+        if session is None or session.user_id != user.id:
             raise HTTPException(status_code=404, detail="会话不存在")
     else:
-        session = ChatSession(kb_id=payload.kb_id, title=question[:40])
+        session = ChatSession(kb_id=payload.kb_id, user_id=user.id, title=question[:40])
         db.add(session)
         db.commit()
         db.refresh(session)
@@ -144,17 +150,28 @@ def chat(payload: ChatRequest, db: Session = Depends(get_db)):
 
 
 @router.get("/sessions", response_model=list[SessionOut])
-def list_sessions(kb_id: int = Query(...), db: Session = Depends(get_db)):
+def list_sessions(
+    kb_id: int = Query(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user),
+):
     return (
         db.query(ChatSession)
-        .filter(ChatSession.kb_id == kb_id)
+        .filter(ChatSession.kb_id == kb_id, ChatSession.user_id == user.id)
         .order_by(ChatSession.id.desc())
         .all()
     )
 
 
 @router.get("/sessions/{session_id}/messages", response_model=list[MessageOut])
-def list_messages(session_id: int, db: Session = Depends(get_db)):
+def list_messages(
+    session_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user),
+):
+    session = db.get(ChatSession, session_id)
+    if session is None or session.user_id != user.id:
+        raise HTTPException(status_code=404, detail="会话不存在")
     return (
         db.query(Message)
         .filter(Message.session_id == session_id)
@@ -164,9 +181,13 @@ def list_messages(session_id: int, db: Session = Depends(get_db)):
 
 
 @router.delete("/sessions/{session_id}")
-def delete_session(session_id: int, db: Session = Depends(get_db)):
+def delete_session(
+    session_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user),
+):
     session = db.get(ChatSession, session_id)
-    if session is None:
+    if session is None or session.user_id != user.id:
         raise HTTPException(status_code=404, detail="会话不存在")
     db.query(Message).filter(Message.session_id == session_id).delete(
         synchronize_session=False

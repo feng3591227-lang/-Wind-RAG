@@ -5,13 +5,14 @@ from fastapi.staticfiles import StaticFiles
 
 from . import config
 from .api import chat, kb
-from .db import Base, engine, ensure_database, ensure_fulltext_index
+from .db import Base, engine, ensure_database, ensure_fulltext_index, ensure_schema
 from .identity import models as identity_models  # noqa: F401  确保建表
 from .identity.deps import require_user
 from .identity.router import router as auth_router
 
 ensure_database()
 Base.metadata.create_all(bind=engine)
+ensure_schema()
 ensure_fulltext_index()
 
 app = FastAPI(title="Wind RAG", version="0.1.0")
