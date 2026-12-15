@@ -9,7 +9,7 @@ from .. import config, llm
 from ..db import SessionLocal, get_db
 from ..identity.deps import require_user
 from ..identity.models import User
-from ..models import ChatSession, KnowledgeBase, Message
+from ..models import ChatSession, Chunk, KnowledgeBase, Message
 from ..rag.retrieve import RetrievedChunk, get_retriever
 from ..schemas import ChatRequest, Citation, MessageOut, SessionOut
 
@@ -28,12 +28,33 @@ def _sse(payload: dict) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
+def _expand_content(db: Session, chunk: RetrievedChunk) -> str:
+    """父子块扩展：将命中块与同文档相邻块拼接，给模型更完整上下文。"""
+    if not config.PARENT_EXPAND:
+        return chunk.content
+    rows = (
+        db.query(Chunk.content)
+        .filter(
+            Chunk.doc_id == chunk.doc_id,
+            Chunk.seq.between(chunk.seq - 1, chunk.seq + 1),
+        )
+        .order_by(Chunk.seq)
+        .all()
+    )
+    joined = "\n".join(row.content for row in rows)
+    if config.PARENT_EXPAND_CHARS > 0:
+        joined = joined[: config.PARENT_EXPAND_CHARS]
+    return joined or chunk.content
+
+
 def _build_messages(
-    history: list[Message], chunks: list[RetrievedChunk], question: str
+    history: list[Message],
+    chunks_with_ctx: list[tuple[RetrievedChunk, str]],
+    question: str,
 ) -> list[dict]:
     refs = [
-        f"[{idx}] 来源：{chunk.filename}（片段 {chunk.seq + 1}）\n{chunk.content}"
-        for idx, chunk in enumerate(chunks, start=1)
+        f"[{idx}] 来源：{chunk.filename}（片段 {chunk.seq + 1}）\n{ctx}"
+        for idx, (chunk, ctx) in enumerate(chunks_with_ctx, start=1)
     ]
     messages: list[dict] = [{"role": "system", "content": SYSTEM_PROMPT}]
     messages.extend({"role": m.role, "content": m.content} for m in history)
@@ -92,6 +113,7 @@ def chat(
         try:
             retriever = get_retriever()
             chunks = retriever.retrieve(stream_db, kb_id, question, config.TOP_K)
+            chunks_with_ctx = [(c, _expand_content(stream_db, c)) for c in chunks]
             yield _sse({"type": "session", "session_id": session_id})
 
             if not chunks:
@@ -109,7 +131,7 @@ def chat(
                 yield _sse({"type": "done", "citations": []})
                 return
 
-            messages = _build_messages(history, chunks, question)
+            messages = _build_messages(history, chunks_with_ctx, question)
             pieces: list[str] = []
             for token in llm.chat_stream(messages):
                 pieces.append(token)

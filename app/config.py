@@ -50,6 +50,20 @@ DASHSCOPE_RERANK_URL = os.getenv(
 REDIS_URL = os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0")
 CACHE_TTL = _int("CACHE_TTL", 300)
 
+# ---------- 切块与检索增强 ----------
+# 标题感知分块：识别章节标题并把标题路径注入块前缀
+TITLE_AWARE = os.getenv("TITLE_AWARE", "true").strip().lower() in {"1", "true", "yes", "on"}
+# 上下文摘要（contextual retrieval）：为每块生成一句上下文，拼入检索文本（失败自动降级）
+CONTEXTUAL_CHUNKING = os.getenv("CONTEXTUAL_CHUNKING", "true").strip().lower() in {"1", "true", "yes", "on"}
+# 单文档最多为多少个块生成摘要（防止超大文档产生过量模型调用）
+CONTEXTUAL_MAX_CHUNKS = _int("CONTEXTUAL_MAX_CHUNKS", 200)
+# 语义分块：按相邻句向量相似度确定边界（成本高，默认关闭）
+SEMANTIC_CHUNKING = os.getenv("SEMANTIC_CHUNKING", "false").strip().lower() in {"1", "true", "yes", "on"}
+SEMANTIC_MAX_CHUNKS = _int("SEMANTIC_MAX_CHUNKS", 300)
+# 父子块：检索命中后拼接相邻块一起送入大模型（small-to-big）
+PARENT_EXPAND = os.getenv("PARENT_EXPAND", "true").strip().lower() in {"1", "true", "yes", "on"}
+PARENT_EXPAND_CHARS = _int("PARENT_EXPAND_CHARS", 1200)
+
 UPLOAD_DIR = BASE_DIR / "data" / "uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 

@@ -127,6 +127,13 @@ def ensure_schema() -> None:
                 conn.commit()
                 print("[schema] chunk.content_hash added")
 
+            if not column_exists("chunk", "context"):
+                conn.execute(
+                    text("ALTER TABLE chunk ADD COLUMN context TEXT NULL AFTER content_hash")
+                )
+                conn.commit()
+                print("[schema] chunk.context added")
+
             if not column_exists("chat_session", "user_id"):
                 conn.execute(
                     text(

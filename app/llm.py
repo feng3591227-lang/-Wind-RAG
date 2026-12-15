@@ -107,6 +107,28 @@ def chat_stream(messages: list[dict]) -> Iterator[str]:
                     yield content
 
 
+def complete(prompt: str, system: str | None = None) -> str:
+    """非流式一次性生成，用于上下文摘要等短任务。"""
+    messages: list[dict] = []
+    if system:
+        messages.append({"role": "system", "content": system})
+    messages.append({"role": "user", "content": prompt})
+    payload = {"model": config.CHAT_MODEL, "messages": messages, "temperature": 0.2}
+    with httpx.Client(
+        base_url=config.DASHSCOPE_BASE_URL,
+        headers=_headers(),
+        timeout=_TIMEOUT,
+    ) as client:
+        resp = client.post("/chat/completions", json=payload)
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Chat 调用失败 {resp.status_code}: {resp.text[:300]}")
+        data = resp.json()
+    choices = data.get("choices") or []
+    if not choices:
+        return ""
+    return (choices[0].get("message") or {}).get("content", "").strip()
+
+
 def rerank(query: str, documents: list[str], top_n: int | None = None) -> list[tuple[int, float]]:
     """百炼 text-rerank 重排，返回 (原文索引, 相关度分)，失败返回空列表并由调用方降级。"""
     if not documents:
