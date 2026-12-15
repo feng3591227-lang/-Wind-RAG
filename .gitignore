@@ -13,3 +13,6 @@ data/eval_corpus/
 scripts/eval_corpus.py
 scripts/gen_eval_corpus.py
 scripts/gen_report_docx.py
+
+# 测试目录（仅本地运行，不纳入版本库）
+tests/
