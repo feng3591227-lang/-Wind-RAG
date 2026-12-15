@@ -7,3 +7,9 @@ data/uploads/*
 !data/uploads/.gitkeep
 frontend/node_modules/
 frontend/dist/
+
+# 评测语料与对比脚本（仅本地使用，不纳入版本库）
+data/eval_corpus/
+scripts/eval_corpus.py
+scripts/gen_eval_corpus.py
+scripts/gen_report_docx.py
