@@ -1,0 +1,34 @@
+# 敏感配置与凭据（只保留示例文件）
+.env
+.env.*
+!.env.example
+
+# 版本库与本地环境
+.git
+.gitignore
+.cursor
+.venv
+venv
+__pycache__
+*.pyc
+*.pyo
+
+# 本地数据（上传文档、评测语料、数据库文件）
+data
+*.db
+*.sqlite
+*.sqlite3
+smoke.db
+
+# 测试与本地评测脚本
+tests
+scripts
+
+# 前端依赖与构建产物
+frontend/node_modules
+frontend/dist
+
+# 其他本地文件
+.DS_Store
+Thumbs.db
+*.log

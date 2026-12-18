@@ -1,10 +1,14 @@
 services:
+  # 安全提示：mysql / redis 不发布宿主机端口，仅在 compose 内网互通；
+  # 如需本机调试请仅绑定回环，如 ports: ["127.0.0.1:3306:3306"]，切勿映射到公网。
   mysql:
     image: mysql:8.0
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-windpass}
-      MYSQL_DATABASE: wind_rag
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请在 .env 设置强随机 root 口令}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-wind_rag}
+      MYSQL_USER: ${MYSQL_USER:-wind}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?请在 .env 设置应用账号口令}
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
@@ -19,7 +23,7 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes"]
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?请在 .env 设置 Redis 口令}"]
     volumes:
       - redis_data:/data
 
@@ -30,8 +34,8 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
-      DATABASE_URL: mysql+pymysql://root:${MYSQL_ROOT_PASSWORD:-windpass}@mysql:3306/wind_rag?charset=utf8mb4
-      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: mysql+pymysql://${MYSQL_USER:-wind}:${MYSQL_PASSWORD:?请在 .env 设置应用账号口令}@mysql:3306/${MYSQL_DATABASE:-wind_rag}?charset=utf8mb4
+      REDIS_URL: redis://:${REDIS_PASSWORD:?请在 .env 设置 Redis 口令}@redis:6379/0
     volumes:
       - uploads:/app/data/uploads
     depends_on:

@@ -14,10 +14,12 @@ def _int(name: str, default: int) -> int:
         return default
 
 
-DATABASE_URL = os.getenv(
-    "DATABASE_URL",
-    "mysql+pymysql://root:@127.0.0.1:3306/wind_rag?charset=utf8mb4",
-)
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+if not DATABASE_URL:
+    raise RuntimeError(
+        "未设置 DATABASE_URL：请复制 .env.example 为 .env 并配置数据库连接，例如\n"
+        "DATABASE_URL=mysql+pymysql://wind:你的强随机密码@127.0.0.1:3306/wind_rag?charset=utf8mb4"
+    )
 
 DASHSCOPE_API_KEY = os.getenv("DASHSCOPE_API_KEY", "")
 DASHSCOPE_BASE_URL = os.getenv(

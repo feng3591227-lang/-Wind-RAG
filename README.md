@@ -60,9 +60,12 @@ run.py               启动入口
 复制 `.env.example` 为 `.env`，至少修改两项：
 
 ```ini
-DATABASE_URL=mysql+pymysql://root:你的MySQL密码@127.0.0.1:3306/wind_rag?charset=utf8mb4
+DATABASE_URL=mysql+pymysql://wind:你的强随机密码@127.0.0.1:3306/wind_rag?charset=utf8mb4
 DASHSCOPE_API_KEY=sk-你的百炼Key
 ```
+
+> `DATABASE_URL` 为必填项（未设置会启动报错并提示），不再使用内置默认连接。
+> 本地开发若用 root，请为 root 设置强密码；生产环境建议创建仅授权 `wind_rag` 的非 root 账号。
 
 > 首次启动会自动创建 `wind_rag` 数据库和数据表，并自动为 `chunk.content` 创建 `ngram` 全文索引，无需手动执行 SQL。
 > 密码请使用英文/数字，`pymysql` 无法编码非 ASCII 密码。
@@ -97,7 +100,9 @@ npm run dev            # 打开 http://localhost:5173
 ### 4. Docker 一键部署（生产）
 
 ```powershell
-# 先准备 .env（至少包含 DASHSCOPE_API_KEY），并可选设置 MYSQL_ROOT_PASSWORD
+# 先准备 .env（至少包含 DASHSCOPE_API_KEY，以及强随机的
+# MYSQL_ROOT_PASSWORD / MYSQL_PASSWORD / REDIS_PASSWORD；缺失时 compose 会拒绝启动）
+# 生成强随机口令：python -c "import secrets; print(secrets.token_urlsafe(24))"
 docker compose up -d --build
 ```
 
