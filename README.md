@@ -57,18 +57,27 @@ run.py               启动入口
 
 ### 1. 配置 `.env`
 
-复制 `.env.example` 为 `.env`，至少修改两项：
+复制 `.env.example` 为 `.env`，至少修改两项（生成强随机口令：`python -c "import secrets; print(secrets.token_urlsafe(24))"`）：
 
 ```ini
-DATABASE_URL=mysql+pymysql://wind:你的强随机密码@127.0.0.1:3306/wind_rag?charset=utf8mb4
+DATABASE_URL=mysql+pymysql://wind:CHANGE_ME_MYSQL_PASSWORD@127.0.0.1:3306/wind_rag?charset=utf8mb4
 DASHSCOPE_API_KEY=sk-你的百炼Key
 ```
 
 > `DATABASE_URL` 为必填项（未设置会启动报错并提示），不再使用内置默认连接。
-> 本地开发若用 root，请为 root 设置强密码；生产环境建议创建仅授权 `wind_rag` 的非 root 账号。
+> `.env.example` 中的 `CHANGE_ME_*` 只是非空占位符，`docker compose` 的非空校验拦不住，部署前必须全部替换为真实强随机口令。
+> 密码只用字母、数字、`-`、`_`（`token_urlsafe` 输出即可）：密码会被直接拼进 `DATABASE_URL`，`@ : / ? # %` 等字符需 URL 编码，`pymysql` 也无法编码非 ASCII 密码。
 
-> 首次启动会自动创建 `wind_rag` 数据库和数据表，并自动为 `chunk.content` 创建 `ngram` 全文索引，无需手动执行 SQL。
-> 密码请使用英文/数字，`pymysql` 无法编码非 ASCII 密码。
+本地 MySQL 首次使用建议创建仅授权 `wind_rag` 的应用账号（root 只用于建号与运维，不要用于应用连接）：
+
+```sql
+CREATE DATABASE IF NOT EXISTS wind_rag CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER IF NOT EXISTS 'wind'@'%' IDENTIFIED BY 'CHANGE_ME_MYSQL_PASSWORD';
+GRANT ALL PRIVILEGES ON wind_rag.* TO 'wind'@'%';
+FLUSH PRIVILEGES;
+```
+
+> 首次启动会自动创建 `wind_rag` 数据库和数据表，并自动为 `chunk.content` 创建 `ngram` 全文索引，无需手动执行建表 SQL。
 
 ### 2. 启动后端
 
@@ -107,6 +116,9 @@ docker compose up -d --build
 ```
 
 - 访问入口：http://localhost:8080（Nginx 托管前端并反代 /api）
+- 安全默认：mysql / redis 不映射宿主机端口，仅 compose 内网互通；如需本机调试，只绑定 `127.0.0.1`，不要暴露公网
+- 口令要求：三个密码用 `secrets.token_urlsafe(24)` 生成（仅字母数字 `-` `_`）；`CHANGE_ME_*` 占位符能通过 compose 非空校验，部署前必须全部替换
+- **已有旧数据卷注意**：`MYSQL_ROOT_PASSWORD / MYSQL_USER / MYSQL_PASSWORD` 只在首次初始化空数据卷时生效。若之前用旧口令启动过，需 `docker compose down -v` 重建（会清空数据），或进入 MySQL 手动修改 root 口令并创建 `wind` 账号（SQL 见上一节）
 - 服务组成：`mysql` + `redis` + `api`（uvicorn）+ `web`（nginx）
 - 数据持久化：MySQL 数据、Redis AOF、上传文件均使用命名卷
 - SSE 已配置 `proxy_buffering off`，流式回答不被缓冲
